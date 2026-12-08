@@ -43,6 +43,13 @@ namespace RawInputFix
         internal const uint WaitObject0 = 0x00000000;
         internal const uint WaitFailed = 0xFFFFFFFF;
 
+        internal const int VkLButton = 0x01;
+        internal const int VkRButton = 0x02;
+        internal const int VkMButton = 0x04;
+        internal const int VkXButton1 = 0x05; // Back
+        internal const int VkXButton2 = 0x06; // Forward
+        internal const int SmSwapButton = 23;
+
         internal const int ErrorInsufficientBuffer = 122;
 
         internal static readonly IntPtr HwndMessage = new IntPtr(-3);
@@ -112,6 +119,22 @@ namespace RawInputFix
             public int ptY;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct POINT
+        {
+            public int X;
+            public int Y;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
         [DllImport("user32.dll", SetLastError = true)]
         internal static extern bool RegisterRawInputDevices(
             [In] RAWINPUTDEVICE[] pRawInputDevices,
@@ -175,6 +198,24 @@ namespace RawInputFix
             uint dwMilliseconds,
             uint dwWakeMask,
             uint dwFlags);
+
+        [DllImport("user32.dll")]
+        internal static extern short GetAsyncKeyState(int vKey);
+
+        [DllImport("user32.dll")]
+        internal static extern int GetSystemMetrics(int nIndex);
+
+        [DllImport("user32.dll")]
+        internal static extern bool GetCursorPos(out POINT lpPoint);
+
+        [DllImport("user32.dll")]
+        internal static extern bool ScreenToClient(IntPtr hWnd, ref POINT lpPoint);
+
+        [DllImport("user32.dll")]
+        internal static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
+
+        [DllImport("user32.dll")]
+        internal static extern IntPtr GetForegroundWindow();
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         internal static extern IntPtr GetModuleHandleW(string lpModuleName);
@@ -248,6 +289,63 @@ namespace RawInputFix
             bool ok = RegisterRawInputDevices(devices, 1, (uint)Marshal.SizeOf<RAWINPUTDEVICE>());
             lastError = ok ? 0 : Marshal.GetLastWin32Error();
             return ok;
+        }
+
+        internal static bool IsMouseButtonsSwapped()
+        {
+            return GetSystemMetrics(SmSwapButton) != 0;
+        }
+
+        /// <summary>
+        /// Reads live logical mouse button state directly from Win32 kernel async key state.
+        /// Unaffected by RIDEV_NOLEGACY, window message queues, or mode transitions.
+        /// </summary>
+        internal static ushort ReadHardwareMouseButtons(bool swapped)
+        {
+            int vkLeft = swapped ? VkRButton : VkLButton;
+            int vkRight = swapped ? VkLButton : VkRButton;
+
+            ushort b = 0;
+            if ((GetAsyncKeyState(vkLeft) & 0x8000) != 0) b |= 1 << 0;
+            if ((GetAsyncKeyState(vkRight) & 0x8000) != 0) b |= 1 << 1;
+            if ((GetAsyncKeyState(VkMButton) & 0x8000) != 0) b |= 1 << 2;
+            if ((GetAsyncKeyState(VkXButton2) & 0x8000) != 0) b |= 1 << 3; // Forward
+            if ((GetAsyncKeyState(VkXButton1) & 0x8000) != 0) b |= 1 << 4; // Back
+            return b;
+        }
+
+        /// <summary>
+        /// Reads the OS cursor position relative to <paramref name="hwnd"/>'s client rectangle.
+        /// Returns true iff the cursor is strictly inside the client area (not on the titlebar,
+        /// window borders, close button, or another monitor).
+        /// </summary>
+        internal static bool TryGetClientCursor(IntPtr hwnd, out int clientX, out int clientY, out int clientWidth, out int clientHeight)
+        {
+            clientX = 0;
+            clientY = 0;
+            clientWidth = 0;
+            clientHeight = 0;
+
+            if (hwnd == IntPtr.Zero)
+                return false;
+
+            if (!GetCursorPos(out POINT pt))
+                return false;
+
+            if (!GetClientRect(hwnd, out RECT rect))
+                return false;
+
+            clientWidth = rect.Right - rect.Left;
+            clientHeight = rect.Bottom - rect.Top;
+            if (clientWidth <= 0 || clientHeight <= 0)
+                return false;
+
+            if (!ScreenToClient(hwnd, ref pt))
+                return false;
+
+            clientX = pt.X;
+            clientY = pt.Y;
+            return pt.X >= 0 && pt.Y >= 0 && pt.X < clientWidth && pt.Y < clientHeight;
         }
     }
 }

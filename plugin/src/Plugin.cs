@@ -32,7 +32,7 @@ namespace RawInputFix
             Enabled = Config.Bind("General", "Enabled", true,
                 "Offload high-polling-rate mouse Raw Input to a dedicated background GetRawInputBuffer thread.");
             FixUnlockedMenus = Config.Bind("General", "FixUnlockedMenus", true,
-                "Also offload WM_INPUT (without RIDEV_NOLEGACY) while the cursor is unlocked in menus, keeping native OS cursor, clicks, and overlays.");
+                "Also apply RIDEV_NOLEGACY Raw Input offloading in unlocked menus (auto-yields for Steam Overlay, ReConfig, DevConsole, and window borders).");
             ToggleKey = Config.Bind("General", "ToggleKey", Key.None,
                 "Optional hotkey to toggle RawInputFix on/off in-game (synced with config; None disables the hotkey).");
             UnlockedMenuToggleKey = Config.Bind("General", "UnlockedMenuToggleKey", Key.None,

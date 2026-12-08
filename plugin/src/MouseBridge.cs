@@ -13,21 +13,25 @@ namespace RawInputFix
     internal enum BridgeMode
     {
         Off,
-        Locked,
-        Unlocked
+        /// <summary>
+        /// RIDEV_NOLEGACY | RIDEV_INPUTSINK (0x130): suppresses all legacy Win32 mouse messages
+        /// to Unity's window and injects coalesced full MouseState (position, delta, scroll, buttons)
+        /// once per frame. Active in locked gameplay AND in unlocked SBG menus while cursor is inside
+        /// the client area and no legacy-dependent overlay (Steam Overlay, ReConfig, DevConsole) is open.
+        /// </summary>
+        NoLegacy,
+        /// <summary>
+        /// RIDEV_INPUTSINK only (0x100): offloads WM_INPUT while keeping Windows legacy mouse
+        /// messages active for Steam Overlay, ReConfig (IMGUI), DevConsole, or windowed titlebar/borders.
+        /// </summary>
+        LegacyPassthrough
     }
 
     /// <summary>
-    /// Bridges RawMouseThread into Unity's InputSystem:
-    /// - Locked mode (Cursor.lockState == Locked &amp;&amp; focused): registers bgHwnd with
-    ///   RIDEV_NOLEGACY | RIDEV_INPUTSINK (0x130) and injects coalesced full MouseState events
-    ///   (motion, scroll, buttons) in InputSystem.onBeforeUpdate.
-    /// - Unlocked mode (Cursor.lockState != Locked &amp;&amp; focused, when FixUnlockedMenus is enabled):
-    ///   registers bgHwnd with RIDEV_INPUTSINK only (0x100, no RIDEV_NOLEGACY) so Windows legacy
-    ///   cursor, clicks, scroll, and overlays stay 100% native while WM_INPUT is drained off
-    ///   Unity's main thread and coalesced delta is fed via QueueDeltaStateEvent(mouse.delta).
-    /// - Off (unfocused, disabled, shutdown, error): immediately restores Unity's saved Mouse
-    ///   RawInput registration.
+    /// Bridges RawMouseThread into Unity's InputSystem with global RIDEV_NOLEGACY (0x130)
+    /// across gameplay and in-game menus, automatically yielding to LegacyPassthrough (0x100)
+    /// for Steam Overlay, ReConfig / IMGUI overlays, and windowed titlebar/border interaction,
+    /// and restoring vanilla Unity Mouse RawInput on focus loss, disable, or shutdown.
     /// </summary>
     internal sealed class MouseBridge : MonoBehaviour
     {
@@ -37,6 +41,7 @@ namespace RawInputFix
             typeof(InputSettings).GetProperty("scrollDeltaBehavior", BindingFlags.Public | BindingFlags.Instance);
 
         private readonly List<ushort> _transitionsScratch = new List<ushort>(16);
+        private readonly OverlayDetector _overlays = new OverlayDetector();
         private readonly object _regLock = new object();
 
         private RawMouseThread _thread;
@@ -48,6 +53,8 @@ namespace RawInputFix
         private Win32RawInput.RAWINPUTDEVICE _unityMouseReg;
         private int _consecutiveFailures;
         private int _shutdownStarted;
+        private bool _swapLeftRight;
+        private ushort _heldFromNoLegacyMask;
 
         private float _verifyTimer;
         private float _statsTimer;
@@ -57,6 +64,8 @@ namespace RawInputFix
         private long _lastStatsInjected;
         private long _beforeUpdateCalls;
         private long _lastStatsBeforeUpdate;
+        private long _reconcileCount;
+        private long _lastStatsReconciles;
 
         internal bool Active => _active;
         internal BridgeMode Mode => _mode;
@@ -79,7 +88,7 @@ namespace RawInputFix
             if (active)
                 _consecutiveFailures = 0;
             else
-                TransitionTo(BridgeMode.Off, "disabled", flushLocked: true);
+                TransitionTo(BridgeMode.Off, "disabled", flushNoLegacy: true);
 
             Plugin.Log.LogInfo(
                 $"RawInputFix {(active ? "ENABLED" : "DISABLED")} (lock={Cursor.lockState}, " +
@@ -98,7 +107,7 @@ namespace RawInputFix
         private void OnFocusChanged(bool focused)
         {
             if (!focused && _mode != BridgeMode.Off)
-                TransitionTo(BridgeMode.Off, "focus lost", flushLocked: true);
+                TransitionTo(BridgeMode.Off, "focus lost", flushNoLegacy: true);
         }
 
         private void OnAppQuitting()
@@ -121,13 +130,10 @@ namespace RawInputFix
             UnsubscribeBeforeUpdate();
 
             if (_mode != BridgeMode.Off)
-                TransitionTo(BridgeMode.Off, "shutdown", flushLocked: false);
+                TransitionTo(BridgeMode.Off, "shutdown", flushNoLegacy: false);
 
-            if (_thread != null)
-            {
-                _thread.Dispose();
-                _thread = null;
-            }
+            RawMouseThread thread = Interlocked.Exchange(ref _thread, null);
+            thread?.Dispose();
         }
 
         /// <summary>
@@ -199,19 +205,16 @@ namespace RawInputFix
                 if (_mode != BridgeMode.Off)
                 {
                     Plugin.Log.LogError("Background RawMouseThread stopped unexpectedly; restoring vanilla Unity Mouse RawInput.");
-                    TransitionTo(BridgeMode.Off, "worker thread stopped", flushLocked: false);
+                    TransitionTo(BridgeMode.Off, "worker thread stopped", flushNoLegacy: false);
                 }
                 _active = false;
                 return;
             }
 
-            BridgeMode desired = ComputeDesiredMode();
+            BridgeMode desired = ComputeDesiredMode(out string reason);
             if (desired != _mode)
             {
-                string reason = desired == BridgeMode.Off
-                    ? (!_active ? "disabled" : !Application.isFocused ? "unfocused" : Mouse.current == null ? "no mouse" : $"cursor {Cursor.lockState}")
-                    : $"cursor {Cursor.lockState}";
-                TransitionTo(desired, reason, flushLocked: true);
+                TransitionTo(desired, reason, flushNoLegacy: true);
             }
             else if (_mode != BridgeMode.Off)
             {
@@ -247,20 +250,68 @@ namespace RawInputFix
             return control != null && control.wasPressedThisFrame;
         }
 
-        private BridgeMode ComputeDesiredMode()
+        private IntPtr GetGameHwnd()
         {
-            if (!_active || !Application.isFocused || Mouse.current == null)
+            lock (_regLock)
+            {
+                if (_hasSavedUnityReg && _unityMouseReg.hwndTarget != IntPtr.Zero)
+                    return _unityMouseReg.hwndTarget;
+            }
+            return Win32RawInput.GetForegroundWindow();
+        }
+
+        private BridgeMode ComputeDesiredMode(out string reason)
+        {
+            if (!_active)
+            {
+                reason = "disabled";
                 return BridgeMode.Off;
+            }
+            if (!Application.isFocused)
+            {
+                reason = "unfocused";
+                return BridgeMode.Off;
+            }
+            if (Mouse.current == null)
+            {
+                reason = "no mouse";
+                return BridgeMode.Off;
+            }
 
             if (Cursor.lockState == CursorLockMode.Locked)
-                return BridgeMode.Locked;
+            {
+                reason = "cursor Locked";
+                return BridgeMode.NoLegacy;
+            }
 
-            return _fixUnlockedMenus ? BridgeMode.Unlocked : BridgeMode.Off;
+            if (!_fixUnlockedMenus)
+            {
+                reason = $"cursor {Cursor.lockState}";
+                return BridgeMode.Off;
+            }
+
+            // Yield RIDEV_NOLEGACY for overlays that read Win32 WM_* or Unity IMGUI Event.current
+            if (_overlays.IsLegacyOverlayOpen(out string overlayName))
+            {
+                reason = $"overlay {overlayName}";
+                return BridgeMode.LegacyPassthrough;
+            }
+
+            // Yield RIDEV_NOLEGACY when cursor is on window titlebar/border or outside client area
+            IntPtr gameHwnd = GetGameHwnd();
+            if (gameHwnd != IntPtr.Zero && !Win32RawInput.TryGetClientCursor(gameHwnd, out _, out _, out _, out _))
+            {
+                reason = "cursor outside client";
+                return BridgeMode.LegacyPassthrough;
+            }
+
+            reason = $"cursor {Cursor.lockState}";
+            return BridgeMode.NoLegacy;
         }
 
         private static uint FlagsForMode(BridgeMode mode)
         {
-            return mode == BridgeMode.Locked
+            return mode == BridgeMode.NoLegacy
                 ? (Win32RawInput.RidevNoLegacy | Win32RawInput.RidevInputSink)
                 : Win32RawInput.RidevInputSink;
         }
@@ -277,18 +328,18 @@ namespace RawInputFix
             }
         }
 
-        private void TransitionTo(BridgeMode target, string reason, bool flushLocked)
+        private void TransitionTo(BridgeMode target, string reason, bool flushNoLegacy)
         {
             if (target == _mode)
                 return;
 
             BridgeMode previous = _mode;
 
-            // If leaving Locked mode normally, flush any final button transitions before handing back legacy messages
-            if (flushLocked && previous == BridgeMode.Locked)
+            // If leaving NoLegacy normally, flush any final button transitions before handing back legacy messages
+            if (flushNoLegacy && previous == BridgeMode.NoLegacy)
             {
-                try { FlushLockedToUnity(); }
-                catch (Exception e) { Plugin.Log.LogWarning($"Flush on leaving Locked mode failed: {e.Message}"); }
+                try { FlushNoLegacyToUnity(); }
+                catch (Exception e) { Plugin.Log.LogWarning($"Flush on leaving NoLegacy mode failed: {e.Message}"); }
             }
 
             if (target == BridgeMode.Off)
@@ -315,6 +366,9 @@ namespace RawInputFix
                     }
                 }
 
+                if (flushNoLegacy && previous == BridgeMode.NoLegacy)
+                    ReconcileButtonsAfterLeavingNoLegacy();
+
                 if (Plugin.LogStats.Value && _thread != null)
                 {
                     long pkt = _thread.TotalPackets - _lastStatsPackets;
@@ -327,7 +381,7 @@ namespace RawInputFix
                 return;
             }
 
-            // Transitioning into Locked or Unlocked
+            // Transitioning into NoLegacy or LegacyPassthrough
             try
             {
                 IntPtr bgHwnd = _thread.Hwnd;
@@ -363,9 +417,10 @@ namespace RawInputFix
                     }
                 }
 
-                bool trackButtons = target == BridgeMode.Locked;
-                ushort seedButtons = trackButtons ? ReadCurrentUnityButtons(Mouse.current) : (ushort)0;
-                _thread.SetAccepting(true, trackButtons, seedButtons);
+                bool trackButtons = target == BridgeMode.NoLegacy;
+                _swapLeftRight = Win32RawInput.IsMouseButtonsSwapped();
+                ushort seedButtons = trackButtons ? Win32RawInput.ReadHardwareMouseButtons(_swapLeftRight) : (ushort)0;
+                _thread.SetAccepting(true, trackButtons, seedButtons, _swapLeftRight);
 
                 uint flags = FlagsForMode(target);
                 if (!Win32RawInput.RegisterMouse(bgHwnd, flags, out int err))
@@ -373,9 +428,22 @@ namespace RawInputFix
                     _thread.SetAccepting(false, false, 0);
                     Plugin.Log.LogError($"RegisterRawInputDevices(bgHwnd, 0x{flags:X}) failed (Win32 err={err}). Staying in {previous}.");
                     if (previous != BridgeMode.Off)
-                        TransitionTo(BridgeMode.Off, "register failed", flushLocked: false);
+                        TransitionTo(BridgeMode.Off, "register failed", flushNoLegacy: false);
                     RecordFailure($"RegisterRawInputDevices err={err}");
                     return;
+                }
+
+                if (trackButtons)
+                {
+                    _heldFromNoLegacyMask = 0;
+                    ushort postHw = Win32RawInput.ReadHardwareMouseButtons(_swapLeftRight);
+                    if (postHw != seedButtons)
+                        _thread.ReconcileButtons(postHw);
+                    SyncUnityButtonsIfMismatched(Mouse.current, postHw, "enter NoLegacy");
+                }
+                else if (previous == BridgeMode.NoLegacy)
+                {
+                    ReconcileButtonsAfterLeavingNoLegacy();
                 }
 
                 SubscribeBeforeUpdate();
@@ -387,6 +455,7 @@ namespace RawInputFix
                 _lastStatsBatches = _thread.TotalBatches;
                 _lastStatsInjected = _injectedEvents;
                 _lastStatsBeforeUpdate = _beforeUpdateCalls;
+                _lastStatsReconciles = _reconcileCount;
 
                 if (Plugin.LogStats.Value)
                 {
@@ -398,7 +467,7 @@ namespace RawInputFix
             catch (Exception e)
             {
                 Plugin.Log.LogError($"Error transitioning to {target}: {e}");
-                TransitionTo(BridgeMode.Off, "transition error", flushLocked: false);
+                TransitionTo(BridgeMode.Off, "transition error", flushNoLegacy: false);
                 RecordFailure($"transition exception: {e.GetType().Name}");
             }
         }
@@ -427,8 +496,6 @@ namespace RawInputFix
                 }
             }
 
-            // Reclaim whether another component replaced our registration or cleared it to [none]
-            // (e.g., Steam Overlay closing while remaining in an unlocked menu).
             if (Win32RawInput.RegisterMouse(bgHwnd, expectedFlags, out int err))
             {
                 _consecutiveFailures = 0;
@@ -439,7 +506,7 @@ namespace RawInputFix
             else
             {
                 Plugin.Log.LogWarning($"Failed to reclaim Mouse RawInput (Win32 err={err}); disengaging.");
-                TransitionTo(BridgeMode.Off, "reclaim failed", flushLocked: false);
+                TransitionTo(BridgeMode.Off, "reclaim failed", flushNoLegacy: false);
                 RecordFailure($"reclaim err={err}");
             }
         }
@@ -460,23 +527,21 @@ namespace RawInputFix
 
             try
             {
-                if (_mode == BridgeMode.Locked)
-                    FlushLockedToUnity();
-                else if (_mode == BridgeMode.Unlocked)
-                    FlushUnlockedDeltaToUnity();
+                if (_mode == BridgeMode.NoLegacy)
+                    FlushNoLegacyToUnity();
+                else if (_mode == BridgeMode.LegacyPassthrough)
+                    FlushLegacyPassthroughDeltaToUnity();
             }
             catch (Exception e)
             {
                 Plugin.Log.LogError($"Error injecting coalesced mouse input ({_mode}); disabling for this session: {e}");
                 _active = false;
-                TransitionTo(BridgeMode.Off, "inject error", flushLocked: false);
+                TransitionTo(BridgeMode.Off, "inject error", flushNoLegacy: false);
             }
         }
 
         private static float GetScrollScale()
         {
-            // InputSettings.scrollDeltaBehavior was added in Unity.InputSystem 1.9.0.
-            // Use cached reflection so older InputSystem versions fall back cleanly to 1f (native 120/notch).
             if (ScrollDeltaBehaviorProperty == null)
                 return 1f;
 
@@ -485,11 +550,35 @@ namespace RawInputFix
                 return 1f / 120f;
 
             object value = ScrollDeltaBehaviorProperty.GetValue(settings);
-            // UniformAcrossAllPlatforms == 0, KeepPlatformSpecificInputRange == 1
             return value != null && Convert.ToInt32(value, CultureInfo.InvariantCulture) == 1 ? 1f : (1f / 120f);
         }
 
-        private void FlushLockedToUnity()
+        private Vector2 ReadCurrentCursorPositionForNoLegacy(Mouse mouse, out bool positionChanged)
+        {
+            Vector2 currentUnityPos = mouse.position.ReadValue();
+            if (Cursor.lockState == CursorLockMode.Locked)
+            {
+                positionChanged = false;
+                return currentUnityPos;
+            }
+
+            IntPtr gameHwnd = GetGameHwnd();
+            if (!Win32RawInput.TryGetClientCursor(gameHwnd, out int cx, out int cy, out int cw, out int ch))
+            {
+                positionChanged = false;
+                return currentUnityPos;
+            }
+
+            int sw = Screen.width;
+            int sh = Screen.height;
+            float x = cw == sw ? cx : (float)cx * sw / cw;
+            float y = ch == sh ? (ch - 1 - cy) : (float)(ch - 1 - cy) * sh / ch;
+            Vector2 livePos = new Vector2(x, y);
+            positionChanged = (livePos - currentUnityPos).sqrMagnitude > 0.01f;
+            return livePos;
+        }
+
+        private void FlushNoLegacyToUnity()
         {
             if (_thread == null)
                 return;
@@ -498,31 +587,46 @@ namespace RawInputFix
             if (mouse == null || !mouse.added)
                 return;
 
-            if (!_thread.TryTakeFrameInput(
+            bool hasInput = _thread.TryTakeFrameInput(
                 out int dx, out int dy,
                 out int scrollXRaw, out int scrollYRaw,
                 out ushort currentButtons,
-                _transitionsScratch))
-            {
-                return;
-            }
+                _transitionsScratch);
 
-            Vector2 pos = mouse.position.ReadValue();
-            ushort displayIndex = (ushort)mouse.displayIndex.ReadValue();
-            Vector2 delta = new Vector2(dx, -dy);
-            Vector2 scroll = (scrollXRaw != 0 || scrollYRaw != 0)
-                ? new Vector2(scrollXRaw * GetScrollScale(), scrollYRaw * GetScrollScale())
-                : Vector2.zero;
-
+            ushort hwButtons = Win32RawInput.ReadHardwareMouseButtons(_swapLeftRight);
+            Vector2 pos = ReadCurrentCursorPositionForNoLegacy(mouse, out bool positionChanged);
             int tCount = _transitionsScratch.Count;
+
             if (tCount == 0)
             {
+                ushort unityButtons = ReadCurrentUnityButtons(mouse);
+                bool buttonDesync = hwButtons != unityButtons || hwButtons != currentButtons;
+                if (buttonDesync)
+                {
+                    _thread.ReconcileButtons(hwButtons);
+                    _reconcileCount++;
+                    if (Plugin.LogStats.Value)
+                    {
+                        Plugin.Log.LogInfo(
+                            $"[Reconcile NoLegacy] unity=0x{unityButtons:X2} thread=0x{currentButtons:X2} -> hw=0x{hwButtons:X2}");
+                    }
+                }
+
+                if (!hasInput && !buttonDesync && !positionChanged)
+                    return;
+
+                ushort displayIndex = (ushort)mouse.displayIndex.ReadValue();
+                Vector2 delta = new Vector2(dx, -dy);
+                Vector2 scroll = (scrollXRaw != 0 || scrollYRaw != 0)
+                    ? new Vector2(scrollXRaw * GetScrollScale(), scrollYRaw * GetScrollScale())
+                    : Vector2.zero;
+
                 var state = new MouseState
                 {
                     position = pos,
                     delta = delta,
                     scroll = scroll,
-                    buttons = currentButtons,
+                    buttons = hwButtons,
                     displayIndex = displayIndex,
                     clickCount = 0
                 };
@@ -530,16 +634,22 @@ namespace RawInputFix
                 _injectedEvents++;
                 return;
             }
+
+            ushort tDisplayIndex = (ushort)mouse.displayIndex.ReadValue();
+            Vector2 tDelta = new Vector2(dx, -dy);
+            Vector2 tScroll = (scrollXRaw != 0 || scrollYRaw != 0)
+                ? new Vector2(scrollXRaw * GetScrollScale(), scrollYRaw * GetScrollScale())
+                : Vector2.zero;
 
             for (int i = 0; i < tCount; i++)
             {
                 var state = new MouseState
                 {
                     position = pos,
-                    delta = i == 0 ? delta : Vector2.zero,
-                    scroll = i == 0 ? scroll : Vector2.zero,
+                    delta = i == 0 ? tDelta : Vector2.zero,
+                    scroll = i == 0 ? tScroll : Vector2.zero,
                     buttons = _transitionsScratch[i],
-                    displayIndex = displayIndex,
+                    displayIndex = tDisplayIndex,
                     clickCount = 0
                 };
                 InputSystem.QueueStateEvent(mouse, state);
@@ -547,13 +657,7 @@ namespace RawInputFix
             }
         }
 
-        /// <summary>
-        /// In Unlocked mode, Windows legacy messages (WM_MOUSEMOVE, clicks, scroll) remain native
-        /// and update position, buttons, and scroll directly. We only inject coalesced delta so
-        /// Mouse.current.delta (e.g. gamepad-to-mouse UI switching) remains accurate without
-        /// touching position, buttons, or clickCount.
-        /// </summary>
-        private void FlushUnlockedDeltaToUnity()
+        private void FlushLegacyPassthroughDeltaToUnity()
         {
             if (_thread == null)
                 return;
@@ -561,6 +665,23 @@ namespace RawInputFix
             Mouse mouse = Mouse.current;
             if (mouse == null || !mouse.added)
                 return;
+
+            if (_heldFromNoLegacyMask != 0)
+            {
+                ushort hwButtons = Win32RawInput.ReadHardwareMouseButtons(_swapLeftRight);
+                ushort released = (ushort)(_heldFromNoLegacyMask & ~hwButtons);
+                if (released != 0)
+                {
+                    _heldFromNoLegacyMask &= hwButtons;
+                    ushort unityButtons = ReadCurrentUnityButtons(mouse);
+                    ushort stillStuck = (ushort)(unityButtons & released);
+                    if (stillStuck != 0)
+                    {
+                        ushort cleaned = (ushort)(unityButtons & ~stillStuck);
+                        SyncUnityButtonsIfMismatched(mouse, cleaned, "release carried-over NoLegacy button");
+                    }
+                }
+            }
 
             if (!_thread.TryTakeFrameInput(
                 out int dx, out int dy,
@@ -578,6 +699,56 @@ namespace RawInputFix
             _injectedEvents++;
         }
 
+        private void ReconcileButtonsAfterLeavingNoLegacy()
+        {
+            Mouse mouse = Mouse.current;
+            if (mouse == null || !mouse.added)
+            {
+                _heldFromNoLegacyMask = 0;
+                return;
+            }
+
+            ushort unityButtons = ReadCurrentUnityButtons(mouse);
+            if (unityButtons == 0)
+            {
+                _heldFromNoLegacyMask = 0;
+                return;
+            }
+
+            ushort hwButtons = Win32RawInput.ReadHardwareMouseButtons(_swapLeftRight);
+            ushort cleaned = (ushort)(unityButtons & hwButtons);
+            if (cleaned != unityButtons)
+                SyncUnityButtonsIfMismatched(mouse, cleaned, "leave NoLegacy");
+
+            _heldFromNoLegacyMask = cleaned;
+        }
+
+        private void SyncUnityButtonsIfMismatched(Mouse mouse, ushort desiredButtons, string context)
+        {
+            if (mouse == null || !mouse.added)
+                return;
+
+            ushort unityButtons = ReadCurrentUnityButtons(mouse);
+            if (unityButtons == desiredButtons)
+                return;
+
+            var state = new MouseState
+            {
+                position = mouse.position.ReadValue(),
+                delta = Vector2.zero,
+                scroll = Vector2.zero,
+                buttons = desiredButtons,
+                displayIndex = (ushort)mouse.displayIndex.ReadValue(),
+                clickCount = 0
+            };
+            InputSystem.QueueStateEvent(mouse, state);
+            _injectedEvents++;
+            _reconcileCount++;
+
+            if (Plugin.LogStats.Value)
+                Plugin.Log.LogInfo($"[Reconcile {context}] unity=0x{unityButtons:X2} -> 0x{desiredButtons:X2}");
+        }
+
         private void EmitStats(float seconds)
         {
             long totalPackets = _thread.TotalPackets;
@@ -586,19 +757,21 @@ namespace RawInputFix
             long batches = totalBatches - _lastStatsBatches;
             long inj = _injectedEvents - _lastStatsInjected;
             long beforeUpd = _beforeUpdateCalls - _lastStatsBeforeUpdate;
+            long reconciles = _reconcileCount - _lastStatsReconciles;
             _lastStatsPackets = totalPackets;
             _lastStatsBatches = totalBatches;
             _lastStatsInjected = _injectedEvents;
             _lastStatsBeforeUpdate = _beforeUpdateCalls;
+            _lastStatsReconciles = _reconcileCount;
 
-            if (pkt == 0 && inj == 0)
+            if (pkt == 0 && inj == 0 && reconciles == 0)
                 return;
 
             double avgBatch = batches > 0 ? (double)pkt / batches : 0;
             Plugin.Log.LogInfo(
-                $"[Stats {_mode} {seconds:0.0}s] rawPkt/s={pkt / seconds:0} batches/s={batches / seconds:0} " +
+                $"[Stats {_mode}/{Cursor.lockState} {seconds:0.0}s] rawPkt/s={pkt / seconds:0} batches/s={batches / seconds:0} " +
                 $"avgPkt/batch={avgBatch:0.0} maxBatch={_thread.MaxPacketsInBatch} beforeUpd/s={beforeUpd / seconds:0} " +
-                $"injectedEv/s={inj / seconds:0} bufErr={_thread.BufferErrors}");
+                $"injectedEv/s={inj / seconds:0} reconcile={reconciles} bufErr={_thread.BufferErrors}");
         }
 
         private static ushort ReadCurrentUnityButtons(Mouse mouse)

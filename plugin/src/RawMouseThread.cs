@@ -29,8 +29,10 @@ namespace RawInputFix
 
         // Shared configuration & accumulated state guarded by _sync
         private int _epoch;
+        private int _buttonSyncEpoch;
         private bool _accepting;
         private bool _trackButtonsAndScroll;
+        private bool _swapLeftRight;
         private int _dx;
         private int _dy;
         private int _scrollXRaw;
@@ -39,8 +41,10 @@ namespace RawInputFix
 
         // Worker-thread-only cached epoch & button state (avoids locking before each batch)
         private int _workerEpoch = -1;
+        private int _workerButtonSyncEpoch = -1;
         private bool _workerAccepting;
         private bool _workerTrackButtons;
+        private bool _workerSwapLeftRight;
         private ushort _workerButtons;
 
         // Rolling diagnostics (updated on worker thread, read via Volatile/Interlocked on main thread)
@@ -92,12 +96,13 @@ namespace RawInputFix
             return Volatile.Read(ref _hwnd) != IntPtr.Zero;
         }
 
-        internal void SetAccepting(bool accepting, bool trackButtonsAndScroll, ushort seedButtons)
+        internal void SetAccepting(bool accepting, bool trackButtonsAndScroll, ushort seedButtons, bool swapLeftRight = false)
         {
             lock (_sync)
             {
                 _accepting = accepting;
                 _trackButtonsAndScroll = trackButtonsAndScroll;
+                _swapLeftRight = swapLeftRight;
                 _dx = 0;
                 _dy = 0;
                 _scrollXRaw = 0;
@@ -105,6 +110,21 @@ namespace RawInputFix
                 _buttons = seedButtons;
                 _buttonTransitions.Clear();
                 Volatile.Write(ref _epoch, _epoch + 1);
+                Volatile.Write(ref _buttonSyncEpoch, _buttonSyncEpoch + 1);
+            }
+        }
+
+        /// <summary>
+        /// Resynchronizes tracked button state with live hardware state without discarding
+        /// in-flight motion or scroll deltas.
+        /// </summary>
+        internal void ReconcileButtons(ushort hwButtons)
+        {
+            lock (_sync)
+            {
+                _buttons = hwButtons;
+                _buttonTransitions.Clear();
+                Volatile.Write(ref _buttonSyncEpoch, _buttonSyncEpoch + 1);
             }
         }
 
@@ -155,20 +175,25 @@ namespace RawInputFix
             ushort* localTransitions)
         {
             int curEpoch = Volatile.Read(ref _epoch);
-            if (curEpoch != _workerEpoch)
+            int curBtnEpoch = Volatile.Read(ref _buttonSyncEpoch);
+            if (curEpoch != _workerEpoch || curBtnEpoch != _workerButtonSyncEpoch)
             {
                 lock (_sync)
                 {
                     _workerEpoch = _epoch;
+                    _workerButtonSyncEpoch = _buttonSyncEpoch;
                     _workerAccepting = _accepting;
                     _workerTrackButtons = _trackButtonsAndScroll;
+                    _workerSwapLeftRight = _swapLeftRight;
                     _workerButtons = _buttons;
                 }
             }
 
             int batchEpoch = _workerEpoch;
+            int batchBtnEpoch = _workerButtonSyncEpoch;
             bool accept = _workerAccepting;
             bool trackButtons = _workerTrackButtons;
+            bool swapLeftRight = _workerSwapLeftRight;
             ushort batchButtons = _workerButtons;
 
             int localDx = 0;
@@ -210,9 +235,12 @@ namespace RawInputFix
                         {
                             // Apply button-down flags first, then button-up flags, so a same-packet
                             // click (down + up) preserves both transitions instead of cancelling out.
+                            ushort leftBit = swapLeftRight ? (ushort)(1 << 1) : (ushort)(1 << 0);
+                            ushort rightBit = swapLeftRight ? (ushort)(1 << 0) : (ushort)(1 << 1);
+
                             ushort downMask = 0;
-                            if ((bf & Win32RawInput.RiMouseLeftButtonDown) != 0) downMask |= 1 << 0;
-                            if ((bf & Win32RawInput.RiMouseRightButtonDown) != 0) downMask |= 1 << 1;
+                            if ((bf & Win32RawInput.RiMouseLeftButtonDown) != 0) downMask |= leftBit;
+                            if ((bf & Win32RawInput.RiMouseRightButtonDown) != 0) downMask |= rightBit;
                             if ((bf & Win32RawInput.RiMouseMiddleButtonDown) != 0) downMask |= 1 << 2;
                             if ((bf & Win32RawInput.RiMouseButton5Down) != 0) downMask |= 1 << 3; // Forward
                             if ((bf & Win32RawInput.RiMouseButton4Down) != 0) downMask |= 1 << 4; // Back
@@ -229,8 +257,8 @@ namespace RawInputFix
                             }
 
                             ushort upMask = 0;
-                            if ((bf & Win32RawInput.RiMouseLeftButtonUp) != 0) upMask |= 1 << 0;
-                            if ((bf & Win32RawInput.RiMouseRightButtonUp) != 0) upMask |= 1 << 1;
+                            if ((bf & Win32RawInput.RiMouseLeftButtonUp) != 0) upMask |= leftBit;
+                            if ((bf & Win32RawInput.RiMouseRightButtonUp) != 0) upMask |= rightBit;
                             if ((bf & Win32RawInput.RiMouseMiddleButtonUp) != 0) upMask |= 1 << 2;
                             if ((bf & Win32RawInput.RiMouseButton5Up) != 0) upMask |= 1 << 3; // Forward
                             if ((bf & Win32RawInput.RiMouseButton4Up) != 0) upMask |= 1 << 4; // Back
@@ -278,10 +306,12 @@ namespace RawInputFix
                         _dy += localDy;
                         _scrollXRaw += localScrollX;
                         _scrollYRaw += localScrollY;
-                        if (trackButtons)
+                        if (trackButtons && _buttonSyncEpoch == batchBtnEpoch)
+                        {
                             _buttons = batchButtons;
-                        for (int t = 0; t < localTransitionCount && _buttonTransitions.Count < MaxQueuedTransitions; t++)
-                            _buttonTransitions.Add(localTransitions[t]);
+                            for (int t = 0; t < localTransitionCount && _buttonTransitions.Count < MaxQueuedTransitions; t++)
+                                _buttonTransitions.Add(localTransitions[t]);
+                        }
                     }
                 }
             }
@@ -356,7 +386,7 @@ namespace RawInputFix
                     uint wait = Win32RawInput.MsgWaitForMultipleObjectsEx(
                         1,
                         waitHandles,
-                        50,
+                        4,
                         wakeMask,
                         Win32RawInput.MwmoInputAvailable);
 

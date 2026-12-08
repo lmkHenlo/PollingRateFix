@@ -10,8 +10,8 @@ On Windows, moving a 1000–8000 Hz mouse in Super Battle Golf can flood Unity's
 
 RawInputFix offloads Win32 Mouse Raw Input onto a dedicated background thread that batch-drains packets with `GetRawInputBuffer()`, coalesces them per frame, and feeds them directly into Unity's Input System with identical vanilla sensitivity, buttons, and scroll behavior.
 
-- **Gameplay (locked cursor):** Eliminates camera-turn stutters and freezes at 1000–8000 Hz while keeping 1:1 raw delta, scroll, and button transitions.
-- **Menus & overlays (unlocked cursor):** Offloads `WM_INPUT` without suppressing Windows legacy messages, so the OS cursor, clicks, scroll, Pause menu, ReConfig, and Steam Overlay stay native and responsive.
+- **Gameplay & menus:** Eliminates camera-turn and menu cursor stutters/freezes at 1000–8000 Hz while keeping 1:1 raw delta, scroll, live cursor positioning, and hardware-reconciled mouse buttons.
+- **Automatic overlay & window fallbacks:** Automatically yields legacy mouse messages while Steam Overlay, ReConfig, or DevConsole is open, or when the cursor moves onto window titlebars, borders, or a second monitor.
 - **Safe restore:** Automatically restores vanilla Unity Raw Input on Alt-Tab / focus loss, when disabled, or on exit.
 
 ## Install
@@ -30,7 +30,7 @@ Edit `BepInEx/config/com.lmkhenlo.rawinputfix.cfg`, use r2modman's **Config edit
 | Setting | Default | What it does |
 |---|---|---|
 | `General.Enabled` | `true` | Turns RawInputFix on or off live. `false` immediately restores vanilla Unity Mouse Raw Input. |
-| `General.FixUnlockedMenus` | `true` | Also offloads `WM_INPUT` while the cursor is unlocked in menus and overlays. |
+| `General.FixUnlockedMenus` | `true` | Also applies `RIDEV_NOLEGACY` Raw Input offloading in unlocked menus (automatically yields for Steam Overlay, ReConfig, DevConsole, and window borders). |
 | `General.ToggleKey` | `None` | Optional hotkey to toggle `General.Enabled` live in-game (stays in sync with config). |
 | `General.UnlockedMenuToggleKey` | `None` | Optional hotkey to toggle `General.FixUnlockedMenus` live in-game (stays in sync with config). |
 | `Debug.LogStats` | `false` | Logs mode transitions and periodic raw-packet coalescing statistics to `BepInEx/LogOutput.log`. |

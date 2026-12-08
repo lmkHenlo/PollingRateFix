@@ -113,6 +113,16 @@ namespace RawInputFix
             CheckOffset<Win32RawInput.MSG>(nameof(Win32RawInput.MSG.time), 32);
             CheckOffset<Win32RawInput.MSG>(nameof(Win32RawInput.MSG.ptX), 36);
             CheckOffset<Win32RawInput.MSG>(nameof(Win32RawInput.MSG.ptY), 40);
+
+            CheckSize<Win32RawInput.POINT>(8);
+            CheckOffset<Win32RawInput.POINT>(nameof(Win32RawInput.POINT.X), 0);
+            CheckOffset<Win32RawInput.POINT>(nameof(Win32RawInput.POINT.Y), 4);
+
+            CheckSize<Win32RawInput.RECT>(16);
+            CheckOffset<Win32RawInput.RECT>(nameof(Win32RawInput.RECT.Left), 0);
+            CheckOffset<Win32RawInput.RECT>(nameof(Win32RawInput.RECT.Top), 4);
+            CheckOffset<Win32RawInput.RECT>(nameof(Win32RawInput.RECT.Right), 8);
+            CheckOffset<Win32RawInput.RECT>(nameof(Win32RawInput.RECT.Bottom), 12);
         }
 
         private static void RunUnityParityTests()
@@ -255,6 +265,29 @@ namespace RawInputFix
                 Check("Mode transition preserves seeded LMB=0x0001 across motion batch",
                     has7 && dx == 4 && dy == 4 && btn == 0x0001,
                     $"dx={dx} dy={dy} btn=0x{btn:X4}");
+
+                // Test 8: ReconcileButtons resets stuck button without discarding accumulated delta/scroll
+                decoder.SetAccepting(true, true, 0x0001);
+                off = WriteMousePacket(buf, 0, 48, 0, Win32RawInput.RiMouseWheel, 120, 12, -8);
+                decoder.ProcessRawInputBuffer(mem, off, 1, headerSize, transitions);
+                decoder.ReconcileButtons(0x0000);
+                bool has8 = decoder.TryTakeFrameInput(out dx, out dy, out _, out sy, out btn, scratch);
+                Check("ReconcileButtons updates buttons without dropping delta/scroll",
+                    has8 && dx == 12 && dy == -8 && sy == 120 && btn == 0x0000 && scratch.Count == 0,
+                    $"dx={dx} dy={dy} sy={sy} btn=0x{btn:X4} t={scratch.Count}");
+
+                // Test 9: Swapped left/right mouse buttons map physical LMB -> bit 1 and physical RMB -> bit 0
+                decoder.SetAccepting(true, true, 0, swapLeftRight: true);
+                off = WriteMousePacket(buf, 0, 48, 0, Win32RawInput.RiMouseLeftButtonDown, 0, 0, 0);
+                decoder.ProcessRawInputBuffer(mem, off, 1, headerSize, transitions);
+                bool has9 = decoder.TryTakeFrameInput(out _, out _, out _, out _, out btn, scratch);
+                Check("swapLeftRight=true maps physical LMB to logical Right (bit 1)",
+                    has9 && btn == (1 << 1) && scratch.Count == 1 && scratch[0] == (1 << 1),
+                    $"btn=0x{btn:X4} t={scratch.Count}");
+
+                // Test 10: Live Win32 ReadHardwareMouseButtons returns valid 5-bit mask
+                ushort hw = Win32RawInput.ReadHardwareMouseButtons(Win32RawInput.IsMouseButtonsSwapped());
+                Check("Live ReadHardwareMouseButtons returns valid 5-bit mask", (hw & ~0x1F) == 0, $"hw=0x{hw:X4}");
             }
             finally
             {

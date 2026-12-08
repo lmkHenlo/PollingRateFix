@@ -75,7 +75,7 @@ Settings are stored in `BepInEx/config/com.lmkhenlo.rawinputfix.cfg` (created on
 ## Offload high-polling-rate mouse Raw Input to a dedicated background GetRawInputBuffer thread.
 Enabled = true
 
-## Also offload WM_INPUT (without RIDEV_NOLEGACY) while the cursor is unlocked in menus, keeping native OS cursor, clicks, and overlays.
+## Also apply RIDEV_NOLEGACY Raw Input offloading in unlocked menus (auto-yields for Steam Overlay, ReConfig, DevConsole, and window borders).
 FixUnlockedMenus = true
 
 ## Optional hotkey to toggle RawInputFix on/off in-game (synced with config; None disables the hotkey).
@@ -97,14 +97,16 @@ To confirm the plugin loaded, check `BepInEx/LogOutput.log` for `RawInputFix 0.1
 
 RawInputFix runs a dedicated background thread (`RawMouseThread`) owning a hidden Win32 message-only window (`HWND_MESSAGE`) and coordinates it with Unity's main thread (`MouseBridge`):
 
-- **Locked mode (`Cursor.lockState == Locked` and focused):** Saves Unity's original Mouse Raw Input registration (`GetRegisteredRawInputDevices`) and registers the background `HWND_MESSAGE` with `RIDEV_NOLEGACY | RIDEV_INPUTSINK` (`0x130`). Because Win32 Mouse Raw Input registration is per-process, all 8000 Hz `WM_INPUT` packets bypass Unity's main thread and are batch-drained on the worker thread via `GetRawInputBuffer()`. Once per frame in `InputSystem.onBeforeUpdate`, `MouseBridge` injects a single coalesced `MouseState` event (preserving exact ordered button transitions, raw `(dx, -dy)` deltas, and vertical/horizontal scroll scaled to `InputSettings.scrollDeltaBehavior`).
-- **Unlocked mode (`Cursor.lockState != Locked` and focused, when `FixUnlockedMenus = true`):** Registers the background `HWND_MESSAGE` with `RIDEV_INPUTSINK` (`0x100`) *without* `RIDEV_NOLEGACY`. `WM_INPUT` stays off Unity's main thread while Windows legacy cursor, clicks, scroll, window chrome, and overlays remain 100% native. `MouseBridge` injects only coalesced `Mouse.current.delta` via `InputSystem.QueueDeltaStateEvent` so delta consumers (such as gamepad-to-mouse UI switching) stay accurate without double-counting.
-- **Exact restore & fault isolation:** On focus loss / Alt-Tab, disabling `Enabled`, shutdown, `AppDomain.ProcessExit`, or worker failure, Unity's saved Mouse Raw Input registration is immediately restored. A periodic check reclaims registration if an overlay (such as Steam Overlay closing) clears or replaces it, and a consecutive-failure circuit breaker prevents retry spam if the OS denies registration.
+- **Global `NoLegacy` mode (`0x130` = `RIDEV_NOLEGACY | RIDEV_INPUTSINK`):** Saves Unity's original Mouse Raw Input registration (`GetRegisteredRawInputDevices`) and registers the background `HWND_MESSAGE` with `RIDEV_NOLEGACY | RIDEV_INPUTSINK`. Because Win32 Mouse Raw Input registration is per-process, high-polling-rate `WM_INPUT` and legacy mouse message storms bypass Unity's main thread across both locked gameplay and unlocked Super Battle Golf menus (`FixUnlockedMenus = true`). `RawMouseThread` batch-drains packets via `GetRawInputBuffer()`, and `MouseBridge` injects a single coalesced `MouseState` per frame in `InputSystem.onBeforeUpdate` (using live `GetCursorPos` + `ScreenToClient` coordinates in unlocked menus, exact ordered button transitions, raw `(dx, -dy)` deltas, and scroll scaled to `InputSettings.scrollDeltaBehavior`).
+- **Live hardware button reconciliation:** Uses `GetAsyncKeyState` (respecting `SM_SWAPBUTTON`) to seed button state on mode transitions, reconcile any missed/delayed releases within one frame, and track carried-over held buttons when leaving `NoLegacy` mode so mouse buttons cannot stick.
+- **Automatic `LegacyPassthrough` fallback (`0x100` = `RIDEV_INPUTSINK`):** Automatically drops `RIDEV_NOLEGACY` while **Steam Overlay** (`GameManager.IsSteamOverlayActive`), **ReConfig**, **DevConsoleGui**, or **BepInEx ConfigurationManager** is open (detected via optional reflection with zero hard dependencies), or while the cursor leaves the game client rectangle (windowed titlebar, borders, close button, or another monitor).
+- **Exact restore & fault isolation:** On focus loss / Alt-Tab, disabling `Enabled`, shutdown, `AppDomain.ProcessExit`, or worker failure, Unity's saved Mouse Raw Input registration is immediately restored. A periodic check reclaims registration if an overlay clears or replaces it, and a consecutive-failure circuit breaker prevents retry spam if the OS denies registration.
 
 ## Known issues
 
 - **Windows x64 only.** Uses 64-bit Win32 Raw Input struct layouts; stays inactive on non-Windows or 32-bit platforms.
-- **`Mouse.current.clickCount` in locked cursor mode:** Coalesced `MouseState` events in `Locked` mode write `clickCount = 0`. Unity's `InputSystemUIInputModule` tracks its own click-count timer and is unaffected, and `Unlocked` menu clicks remain fully native.
+- **Unknown third-party IMGUI (`OnGUI`) mod overlays:** Steam Overlay, ReConfig, DevConsoleGui, and BepInEx ConfigurationManager are detected automatically. Any other mod overlay that reads mouse input exclusively from Unity's `OnGUI` (`Event.current`) instead of `Unity.InputSystem.Mouse` will not receive clicks in menus while `FixUnlockedMenus` is enabled; set `General.FixUnlockedMenus = false` or bind `General.UnlockedMenuToggleKey` if needed.
+- **`Mouse.current.clickCount` in `NoLegacy` mode:** Coalesced `MouseState` events write `clickCount = 0`. Unity's `InputSystemUIInputModule` tracks its own click-count timer and is unaffected.
 
 ## Building from source
 
@@ -132,8 +134,8 @@ dotnet run --project tests/RawInputFix.Tests.csproj -c Release
 
 ## Verification
 
-- **In game (Super Battle Golf `1.4.1-823`, BepInEx `5.4.23.5`, 8000 Hz mouse @ 360 Hz):** Verified gameplay camera movement, LMB/RMB/scroll, Pause menu, Main Menu, Alt-Tab, and Steam Overlay across both `Locked` and `Unlocked` modes.
-- **Automated offline & live Win32 test suite (`tests/RawInputFix.Tests.csproj`):** Verifies x64 struct sizes and field offsets (`RAWINPUTDEVICE`, `RAWINPUTHEADER`, `RAWMOUSE`, `WNDCLASSEXW`, `MSG`), `Unity.InputSystem.LowLevel.MouseState` and `MouseButton` parity, synthetic `RAWINPUT` packet decoding (8-byte `NEXTRAWINPUTBLOCK` alignment, `MOUSE_MOVE_ABSOLUTE` filtering, same-packet button down+up transitions, signed 16-bit scroll, malformed `dwSize` guards, mode-switch epoch isolation), concurrent producer/mode-switch stress testing, and repeated live Win32 `HWND_MESSAGE` + `RegisterRawInputDevices` lifecycle cycles.
+- **In game (Super Battle Golf `1.4.1-823`, BepInEx `5.4.23.5`, 8000 Hz mouse):** Verified gameplay camera movement, LMB/RMB hold/release, scroll, Main Menu, Pause menu, Alt-Tab, ReConfig, and Steam Overlay across `NoLegacy` and automatic `LegacyPassthrough` fallbacks.
+- **Automated offline & live Win32 test suite (`tests/RawInputFix.Tests.csproj`):** Verifies x64 struct sizes and field offsets (`RAWINPUTDEVICE`, `RAWINPUTHEADER`, `RAWMOUSE`, `WNDCLASSEXW`, `MSG`, `POINT`, `RECT`), `Unity.InputSystem.LowLevel.MouseState` and `MouseButton` parity, synthetic `RAWINPUT` packet decoding (8-byte `NEXTRAWINPUTBLOCK` alignment, `MOUSE_MOVE_ABSOLUTE` filtering, same-packet button down+up transitions, signed 16-bit scroll, malformed `dwSize` guards, mode-switch epoch isolation, hardware button reconciliation, left/right button swap), concurrent producer/mode-switch stress testing, and repeated live Win32 `HWND_MESSAGE` + `RegisterRawInputDevices` lifecycle cycles (114/114 checks).
 - **Strict compilation:** Builds with `WarningLevel=5`, `AnalysisLevel=latest`, and `TreatWarningsAsErrors=true` (0 warnings, 0 errors), and references no `GameAssembly.dll` or networking assemblies.
 
 ## Files
@@ -148,8 +150,9 @@ README.md                      project documentation
 plugin/RawInputFix.csproj      .NET SDK project file
 plugin/src/AssemblyInfo.cs     assembly version metadata
 plugin/src/Plugin.cs           BepInEx entry point and config bindings
-plugin/src/Win32RawInput.cs    Win32 x64 Raw Input & window P/Invoke definitions
+plugin/src/Win32RawInput.cs    Win32 x64 Raw Input, cursor & async button P/Invoke definitions
 plugin/src/RawMouseThread.cs   background HWND_MESSAGE thread & GetRawInputBuffer coalescer
+plugin/src/OverlayDetector.cs  optional reflection detection for Steam Overlay / IMGUI overlays
 plugin/src/MouseBridge.cs      Unity InputSystem bridge, mode state machine & restore logic
 tests/RawInputFix.Tests.csproj offline ABI, decoder, concurrency & Win32 lifecycle tests
 tests/Program.cs               test suite entry point
