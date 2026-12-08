@@ -140,25 +140,25 @@ dotnet run --project tests/RawInputFix.Tests.csproj -c Release
 
 ## Files
 
-```
-.editorconfig                  formatting and naming conventions
-.gitattributes                 line-ending and binary rules
-.gitignore                     build and editor ignores
-build.ps1                      SDK-free PowerShell 7 build & Thunderstore packager
-LICENSE                        MIT license
-README.md                      project documentation
-plugin/RawInputFix.csproj      .NET SDK project file
-plugin/src/AssemblyInfo.cs     assembly version metadata
-plugin/src/Plugin.cs           BepInEx entry point and config bindings
-plugin/src/Win32RawInput.cs    Win32 x64 Raw Input, cursor & async button P/Invoke definitions
-plugin/src/RawMouseThread.cs   background HWND_MESSAGE thread & GetRawInputBuffer coalescer
-plugin/src/OverlayDetector.cs  optional reflection detection for Steam Overlay / IMGUI overlays
-plugin/src/MouseBridge.cs      Unity InputSystem bridge, mode state machine & restore logic
-tests/RawInputFix.Tests.csproj offline ABI, decoder, concurrency & Win32 lifecycle tests
-tests/Program.cs               test suite entry point
-thunderstore/manifest.json     Thunderstore package metadata
-thunderstore/README.md         short player-facing Thunderstore README
-```
+| Area | File | Purpose |
+|---|---|---|
+| **Plugin** | `plugin/RawInputFix.csproj` | .NET SDK project file |
+| | `plugin/src/AssemblyInfo.cs` | Assembly version metadata |
+| | `plugin/src/Plugin.cs` | BepInEx entry point and config bindings |
+| | `plugin/src/Win32RawInput.cs` | Win32 x64 Raw Input, cursor, and async button P/Invoke definitions |
+| | `plugin/src/RawMouseThread.cs` | Background `HWND_MESSAGE` thread and `GetRawInputBuffer` coalescer |
+| | `plugin/src/OverlayDetector.cs` | Optional reflection detection for Steam Overlay and IMGUI overlays |
+| | `plugin/src/MouseBridge.cs` | Unity Input System bridge, mode state machine, reconciliation, and restore logic |
+| **Tests** | `tests/RawInputFix.Tests.csproj` | Offline ABI, decoder, concurrency, and Win32 lifecycle test project |
+| | `tests/Program.cs` | Automated verification suite entry point |
+| **Thunderstore** | `thunderstore/manifest.json` | Thunderstore package metadata |
+| | `thunderstore/README.md` | Short player-facing Thunderstore README |
+| **Build & Repo** | `build.ps1` | SDK-free PowerShell 7 build and Thunderstore packager |
+| | `README.md` | Project documentation |
+| | `LICENSE` | MIT license |
+| | `.editorconfig` | Formatting and naming conventions |
+| | `.gitattributes` | Line-ending and binary rules |
+| | `.gitignore` | Build and editor ignores |
 
 ## API
 
