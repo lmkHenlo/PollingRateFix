@@ -1,5 +1,5 @@
 <#
-  Builds RawInputFix.dll without the .NET SDK, using the C# compiler that ships with PowerShell 7.
+  Builds PollingRateFix.dll without the .NET SDK, using the C# compiler that ships with PowerShell 7.
   Optionally copies it into a BepInEx plugins folder and/or makes the Thunderstore zip.
 
   Requirements: PowerShell 7 (pwsh), Super Battle Golf, and BepInEx 5's core folder (BepInEx.dll).
@@ -20,7 +20,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
-$name = 'RawInputFix'
+$name = 'PollingRateFix'
 
 if (-not $ManagedDir) { $ManagedDir = Join-Path $GameDir "Super Battle Golf_Data/Managed" }
 if (-not $BepInExCore) {

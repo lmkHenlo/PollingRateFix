@@ -2,7 +2,7 @@ using System;
 using System.Reflection;
 using BepInEx.Bootstrap;
 
-namespace RawInputFix
+namespace PollingRateFix
 {
     /// <summary>
     /// Detects overlays that rely on Win32 legacy mouse messages or Unity IMGUI (Event.current)

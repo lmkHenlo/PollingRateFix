@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
 
-namespace RawInputFix
+namespace PollingRateFix
 {
     /// <summary>
     /// Dedicated background thread hosting a Win32 message-only window (HWND_MESSAGE) that
@@ -80,7 +80,7 @@ namespace RawInputFix
             _stopping = false;
             _thread = new Thread(ThreadMain)
             {
-                Name = "RawInputFix.MouseThread",
+                Name = "PollingRateFix.MouseThread",
                 IsBackground = true,
                 Priority = ThreadPriority.AboveNormal
             };
@@ -325,7 +325,7 @@ namespace RawInputFix
 
         private unsafe void ThreadMain()
         {
-            string className = $"RawInputFix_MsgOnly_{Guid.NewGuid():N}";
+            string className = $"PollingRateFix_MsgOnly_{Guid.NewGuid():N}";
             IntPtr hInstance = Win32RawInput.GetModuleHandleW(null);
             IntPtr user32 = Win32RawInput.GetModuleHandleW("user32.dll");
             IntPtr defWndProc = user32 != IntPtr.Zero

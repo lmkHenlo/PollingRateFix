@@ -5,13 +5,13 @@ using BepInEx.Logging;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
-namespace RawInputFix
+namespace PollingRateFix
 {
     [BepInPlugin(Guid, Name, Version)]
     public sealed class Plugin : BaseUnityPlugin
     {
-        public const string Guid = "com.lmkhenlo.rawinputfix";
-        public const string Name = "RawInputFix";
+        public const string Guid = "com.lmkhenlo.pollingratefix";
+        public const string Name = "PollingRateFix";
         public const string Version = "0.1.0";
 
         internal static ManualLogSource Log;
@@ -34,7 +34,7 @@ namespace RawInputFix
             FixUnlockedMenus = Config.Bind("General", "FixUnlockedMenus", true,
                 "Also apply RIDEV_NOLEGACY Raw Input offloading in unlocked menus (auto-yields for Steam Overlay, ReConfig, DevConsole, and window borders).");
             ToggleKey = Config.Bind("General", "ToggleKey", Key.None,
-                "Optional hotkey to toggle RawInputFix on/off in-game (synced with config; None disables the hotkey).");
+                "Optional hotkey to toggle PollingRateFix on/off in-game (synced with config; None disables the hotkey).");
             UnlockedMenuToggleKey = Config.Bind("General", "UnlockedMenuToggleKey", Key.None,
                 "Optional hotkey to toggle FixUnlockedMenus on/off in-game (synced with config; None disables the hotkey).");
             LogStats = Config.Bind("Debug", "LogStats", false,
@@ -56,7 +56,7 @@ namespace RawInputFix
                     return;
                 }
 
-                var host = new GameObject("RawInputFixHost");
+                var host = new GameObject("PollingRateFixHost");
                 DontDestroyOnLoad(host);
                 host.hideFlags = HideFlags.HideAndDontSave;
                 _bridge = host.AddComponent<MouseBridge>();

@@ -7,7 +7,7 @@ using System.Threading.Tasks;
 using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.LowLevel;
 
-namespace RawInputFix
+namespace PollingRateFix
 {
     // Minimal stub so RawMouseThread.cs compiles unmodified in the offline test harness
     internal static class Plugin
@@ -55,7 +55,7 @@ namespace RawInputFix
 
         public static int Main()
         {
-            Console.WriteLine("=== RawInputFix Offline & Win32 Verification Suite ===");
+            Console.WriteLine("=== PollingRateFix Offline & Win32 Verification Suite ===");
             Check("Process is 64-bit", IntPtr.Size == 8, $"IntPtr.Size={IntPtr.Size}");
 
             RunAbiLayoutTests();

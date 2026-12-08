@@ -2,8 +2,8 @@
 
   <PropertyGroup>
     <TargetFramework>netstandard2.1</TargetFramework>
-    <AssemblyName>RawInputFix</AssemblyName>
-    <RootNamespace>RawInputFix</RootNamespace>
+    <AssemblyName>PollingRateFix</AssemblyName>
+    <RootNamespace>PollingRateFix</RootNamespace>
     <LangVersion>9.0</LangVersion>
     <Nullable>disable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>

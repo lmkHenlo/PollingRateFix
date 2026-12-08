@@ -8,7 +8,7 @@ using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.Controls;
 using UnityEngine.InputSystem.LowLevel;
 
-namespace RawInputFix
+namespace PollingRateFix
 {
     internal enum BridgeMode
     {
@@ -91,7 +91,7 @@ namespace RawInputFix
                 TransitionTo(BridgeMode.Off, "disabled", flushNoLegacy: true);
 
             Plugin.Log.LogInfo(
-                $"RawInputFix {(active ? "ENABLED" : "DISABLED")} (lock={Cursor.lockState}, " +
+                $"PollingRateFix {(active ? "ENABLED" : "DISABLED")} (lock={Cursor.lockState}, " +
                 $"focused={Application.isFocused}, unlockedMenus={_fixUnlockedMenus}).");
         }
 
@@ -323,7 +323,7 @@ namespace RawInputFix
             {
                 _active = false;
                 Plugin.Log.LogError(
-                    $"Disabling RawInputFix for this session after {_consecutiveFailures} consecutive failures ({context}). " +
+                    $"Disabling PollingRateFix for this session after {_consecutiveFailures} consecutive failures ({context}). " +
                     "Toggle Enabled off/on in config to retry.");
             }
         }

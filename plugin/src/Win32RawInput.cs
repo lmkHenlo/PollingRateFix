@@ -1,7 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
 
-namespace RawInputFix
+namespace PollingRateFix
 {
     /// <summary>
     /// 64-bit Windows Raw Input and message-only window P/Invoke definitions.

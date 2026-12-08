@@ -1,10 +1,10 @@
 using System.Reflection;
 
-[assembly: AssemblyTitle("RawInputFix")]
+[assembly: AssemblyTitle("PollingRateFix")]
 [assembly: AssemblyDescription("Eliminates high polling rate (>500 Hz) mouse stuttering in Super Battle Golf by offloading Win32 Raw Input to a dedicated GetRawInputBuffer thread.")]
 [assembly: AssemblyCompany("lmkHenlo")]
-[assembly: AssemblyProduct("RawInputFix")]
+[assembly: AssemblyProduct("PollingRateFix")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 lmkHenlo")]
-[assembly: AssemblyVersion(RawInputFix.Plugin.Version)]
-[assembly: AssemblyFileVersion(RawInputFix.Plugin.Version)]
-[assembly: AssemblyInformationalVersion(RawInputFix.Plugin.Version)]
+[assembly: AssemblyVersion(PollingRateFix.Plugin.Version)]
+[assembly: AssemblyFileVersion(PollingRateFix.Plugin.Version)]
+[assembly: AssemblyInformationalVersion(PollingRateFix.Plugin.Version)]
