@@ -1,0 +1,9 @@
+{
+  "name": "RawInputFix",
+  "version_number": "0.1.0",
+  "website_url": "https://github.com/lmkHenlo/RawInputFix",
+  "description": "Fixes severe camera stuttering and freezes with high polling rate (>500 Hz, up to 8000 Hz) mice in Super Battle Golf by offloading Win32 Raw Input to a dedicated background thread. Client-side: only you need it.",
+  "dependencies": [
+    "BepInEx-BepInExPack-5.4.2305"
+  ]
+}
