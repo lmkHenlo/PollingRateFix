@@ -152,6 +152,7 @@ dotnet run --project tests/RawInputFix.Tests.csproj -c Release
 | **Tests** | `tests/RawInputFix.Tests.csproj` | Offline ABI, decoder, concurrency, and Win32 lifecycle test project |
 | | `tests/Program.cs` | Automated verification suite entry point |
 | **Thunderstore** | `thunderstore/manifest.json` | Thunderstore package metadata |
+| | `thunderstore/icon.png` | Thunderstore package icon (`256×256` PNG) |
 | | `thunderstore/README.md` | Short player-facing Thunderstore README |
 | **Build & Repo** | `build.ps1` | SDK-free PowerShell 7 build and Thunderstore packager |
 | | `README.md` | Project documentation |
