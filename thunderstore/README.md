@@ -1,5 +1,7 @@
 # PollingRateFix
 
+[![license](https://img.shields.io/badge/license-MIT--0-blue.svg?style=flat-square)](https://github.com/lmkHenlo/PollingRateFix/blob/master/LICENSE)
+
 Fixes high polling rate (>500 Hz, up to 8000 Hz) mouse stuttering and frame freezes in Super Battle Golf. Client-side: only you need it.
 
 Version 0.1.0, tested on Super Battle Golf 1.4.1-823 (Unity 6000.3.27f2) with BepInEx 5.4.23.5.
@@ -46,4 +48,4 @@ Questions and bug reports: lmkHenlo, <ps.meiisbei@gmail.com>. Please attach `Bep
 
 ## License
 
-MIT © 2026 lmkHenlo
+MIT-0 © 2026 lmkHenlo

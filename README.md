@@ -1,6 +1,6 @@
 # PollingRateFix
 
-[![license](https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square)](LICENSE)
+[![license](https://img.shields.io/badge/license-MIT--0-blue.svg?style=flat-square)](LICENSE)
 [![standard-readme compliant](https://img.shields.io/badge/readme%20style-standard-brightgreen.svg?style=flat-square)](https://github.com/RichardLitt/standard-readme)
 
 Fixes high polling rate (>500 Hz, up to 8000 Hz) mouse stuttering in Super Battle Golf. Client-side: only you need it.
@@ -156,7 +156,8 @@ dotnet run --project tests/PollingRateFix.Tests.csproj -c Release
 | | `thunderstore/README.md` | Short player-facing Thunderstore README |
 | **Build & Repo** | `build.ps1` | SDK-free PowerShell 7 build and Thunderstore packager |
 | | `README.md` | Project documentation |
-| | `LICENSE` | MIT license |
+| | `CHANGELOG.md` | Release history |
+| | `LICENSE` | MIT-0 license |
 | | `.editorconfig` | Formatting and naming conventions |
 | | `.gitattributes` | Line-ending and binary rules |
 | | `.gitignore` | Build and editor ignores |
@@ -186,4 +187,4 @@ If you edit this README, please follow the [standard-readme](https://github.com/
 
 ## License
 
-[MIT](LICENSE) © 2026 lmkHenlo
+[MIT-0](LICENSE) © 2026 lmkHenlo
